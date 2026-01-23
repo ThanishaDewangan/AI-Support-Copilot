@@ -85,7 +85,7 @@ router.post(
           repositoryId,
           req.userId || null,
           question,
-          JSON.stringify([]), // Query embedding (not stored for privacy)
+          null, // Query embedding (not stored for privacy)
           ragResponse.answer,
           ragResponse.sources.map(s => s.id),
           ragResponse.modelVersion,

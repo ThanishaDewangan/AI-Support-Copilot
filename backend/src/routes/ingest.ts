@@ -12,6 +12,7 @@ const ingestSchema = z.object({
   owner: z.string().min(1),
   name: z.string().min(1),
   incremental: z.boolean().optional().default(true),
+  githubToken: z.string().optional(), // Optional: can also use header or env var
 });
 
 /**
@@ -27,16 +28,19 @@ const ingestSchema = z.object({
  */
 router.post(
   '/',
-  requireAuth,
   validateBody(ingestSchema),
   async (req: AuthenticatedRequest, res) => {
     try {
       const { owner, name, incremental } = req.body;
-      const githubToken = req.githubToken || process.env.GITHUB_TOKEN;
+      // Allow GitHub token in request body, Authorization header, or env var
+      const githubToken = req.body.githubToken || 
+                         req.headers['x-github-token'] || 
+                         req.githubToken || 
+                         process.env.GITHUB_TOKEN;
       
       if (!githubToken) {
         return res.status(400).json({
-          error: 'GitHub token required. Provide via Authorization header or GITHUB_TOKEN env var.',
+          error: 'GitHub token required. Provide via: body.githubToken, X-GitHub-Token header, Authorization header, or GITHUB_TOKEN env var.',
         });
       }
       

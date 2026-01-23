@@ -78,6 +78,8 @@ async function ingestReadme(
   repositoryId: number
 ): Promise<number> {
   try {
+    logger.info(`Starting README ingestion for ${repo.owner}/${repo.name}`, { repositoryId });
+    
     const { data } = await octokit.repos.getContent({
       owner: repo.owner,
       repo: repo.name,
@@ -85,15 +87,42 @@ async function ingestReadme(
     }) as any;
     
     if (!('content' in data) || typeof data.content !== 'string') {
+      logger.warn('README.md found but no content available', { repositoryId });
       return 0;
     }
     
     const content = Buffer.from(data.content, 'base64').toString('utf-8');
+    logger.info(`README content length: ${content.length} characters`, { repositoryId });
+    
     const chunks = chunkText(content, config.chunking.chunkSize, config.chunking.chunkOverlap);
+    
+    logger.info(`Processing README: ${chunks.length} chunks`, { repositoryId });
+    
+    if (chunks.length === 0) {
+      logger.warn('No chunks created from README', { repositoryId });
+      return 0;
+    }
     
     // Generate embeddings
     const texts = chunks.map(c => c.text);
-    const embeddings = await generateEmbeddingsBatch(texts);
+    logger.info(`Generating embeddings for ${texts.length} chunks`, { repositoryId });
+    
+    let embeddings: any[];
+    try {
+      embeddings = await generateEmbeddingsBatch(texts);
+      const validEmbeddings = embeddings.filter(e => e && e.embedding && e.embedding.length > 0);
+      logger.info(`Generated ${embeddings.length} embeddings, ${validEmbeddings.length} valid`, { 
+        repositoryId,
+        totalEmbeddings: embeddings.length,
+        validEmbeddings: validEmbeddings.length
+      });
+    } catch (error: any) {
+      logger.error('Failed to generate embeddings for README', { 
+        error: error.message,
+        repositoryId 
+      });
+      throw error; // Re-throw to be caught by outer try-catch
+    }
     
     // Delete existing README chunks
     await query(
@@ -104,33 +133,40 @@ async function ingestReadme(
     // Insert new chunks
     let inserted = 0;
     for (let i = 0; i < chunks.length; i++) {
-      if (embeddings[i].embedding.length > 0) {
-        await query(
-          `INSERT INTO documents 
-           (repository_id, source_type, source_id, source_url, content, chunk_index, embedding, metadata)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [
-            repositoryId,
-            'readme',
-            'README.md',
-            `https://github.com/${repo.owner}/${repo.name}/blob/${repo.defaultBranch || 'main'}/README.md`,
-            chunks[i].text,
-            i,
-            JSON.stringify(embeddings[i].embedding),
-            JSON.stringify({ title: 'README.md' }),
-          ]
-        );
-        inserted++;
+      if (embeddings[i] && embeddings[i].embedding && embeddings[i].embedding.length > 0) {
+        try {
+          await query(
+            `INSERT INTO documents 
+             (repository_id, source_type, source_id, source_url, content, chunk_index, embedding, metadata)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+            [
+              repositoryId,
+              'readme',
+              'README.md',
+              `https://github.com/${repo.owner}/${repo.name}/blob/${repo.defaultBranch || 'main'}/README.md`,
+              chunks[i].text,
+              i,
+              JSON.stringify(embeddings[i].embedding),
+              JSON.stringify({ title: 'README.md' }),
+            ]
+          );
+          inserted++;
+        } catch (dbError: any) {
+          logger.error(`Failed to insert chunk ${i}`, { error: dbError.message, repositoryId });
+        }
+      } else {
+        logger.warn(`Skipping chunk ${i} - empty embedding`, { repositoryId });
       }
     }
     
-    logger.info(`Ingested README: ${inserted} chunks`, { repositoryId });
+    logger.info(`Ingested README: ${inserted} chunks inserted successfully`, { repositoryId });
     return inserted;
   } catch (error: any) {
     if (error.status === 404) {
       logger.debug('README.md not found', { repo: `${repo.owner}/${repo.name}` });
       return 0;
     }
+    logger.error('README ingestion failed', { error: error.message, repositoryId });
     throw error;
   }
 }
@@ -169,6 +205,8 @@ async function ingestIssues(
         const content = `${issue.title}\n\n${issue.body || ''}`;
         const chunks = chunkText(content, config.chunking.chunkSize, config.chunking.chunkOverlap);
         
+        if (chunks.length === 0) continue;
+        
         // Generate embeddings
         const texts = chunks.map(c => c.text);
         const embeddings = await generateEmbeddingsBatch(texts);
@@ -181,7 +219,7 @@ async function ingestIssues(
         
         // Insert new chunks
         for (let i = 0; i < chunks.length; i++) {
-          if (embeddings[i].embedding.length > 0) {
+          if (embeddings[i] && embeddings[i].embedding && embeddings[i].embedding.length > 0) {
             await query(
               `INSERT INTO documents 
                (repository_id, source_type, source_id, source_url, content, chunk_index, embedding, metadata)
@@ -256,8 +294,11 @@ export async function ingestRepository(
   const octokit = new Octokit({ auth: githubToken });
   const errors: string[] = [];
   
+  logger.info(`Starting repository ingestion: ${repo.owner}/${repo.name}`, { incremental });
+  
   // Create or get repository record
   const repositoryId = await getOrCreateRepository(repo);
+  logger.info(`Repository ID: ${repositoryId}`);
   
   // Get last sync time for incremental updates
   let since: Date | undefined;
@@ -268,6 +309,9 @@ export async function ingestRepository(
     );
     if (repoData.rows[0]?.last_synced_at) {
       since = new Date(repoData.rows[0].last_synced_at);
+      logger.info(`Incremental sync since: ${since.toISOString()}`);
+    } else {
+      logger.info('No previous sync found, performing full sync');
     }
   }
   
@@ -276,24 +320,34 @@ export async function ingestRepository(
   try {
     // Ingest README
     try {
+      logger.info('Starting README ingestion...');
       const readmeChunks = await ingestReadme(octokit, repo, repositoryId);
       documentsProcessed += readmeChunks;
+      logger.info(`README ingestion completed: ${readmeChunks} chunks`);
     } catch (error: any) {
-      errors.push(`README ingestion failed: ${error.message}`);
+      const errorMsg = `README ingestion failed: ${error.message}`;
+      logger.error(errorMsg);
+      errors.push(errorMsg);
     }
     
-    // Ingest issues
+    // Ingest issues (limit to recent ones for faster processing)
     try {
+      logger.info('Starting issues ingestion...');
       const issueChunks = await ingestIssues(octokit, repo, repositoryId, since);
       documentsProcessed += issueChunks;
+      logger.info(`Issues ingestion completed: ${issueChunks} chunks`);
     } catch (error: any) {
-      errors.push(`Issues ingestion failed: ${error.message}`);
+      const errorMsg = `Issues ingestion failed: ${error.message}`;
+      logger.error(errorMsg);
+      errors.push(errorMsg);
     }
     
     // Ingest discussions (optional)
     try {
+      logger.info('Starting discussions ingestion...');
       const discussionChunks = await ingestDiscussions(octokit, repo, repositoryId);
       documentsProcessed += discussionChunks;
+      logger.info(`Discussions ingestion completed: ${discussionChunks} chunks`);
     } catch (error: any) {
       // Discussions are optional, don't fail the whole ingestion
       logger.debug('Discussions ingestion skipped', { error: error.message });
@@ -305,10 +359,11 @@ export async function ingestRepository(
       [repositoryId]
     );
     
-    logger.info('Repository ingestion completed', {
+    logger.info('Repository ingestion completed successfully', {
       repositoryId,
       documentsProcessed,
       errors: errors.length,
+      errorMessages: errors
     });
     
     return {

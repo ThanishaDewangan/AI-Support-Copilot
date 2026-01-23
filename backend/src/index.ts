@@ -11,13 +11,14 @@ import ingestRouter from './routes/ingest.js';
 import queryRouter from './routes/query.js';
 import feedbackRouter from './routes/feedback.js';
 import metricsRouter from './routes/metrics.js';
+import githubRouter from './routes/github.js';
 
 const app = express();
 
 // Security middleware
 app.use(helmet());
 app.use(cors({
-  origin: process.env.FRONTEND_URL || 'http://localhost:3000',
+  origin: process.env.FRONTEND_URL || 'http://localhost:3004',
   credentials: true,
 }));
 app.use(express.json({ limit: '10mb' }));
@@ -49,6 +50,7 @@ app.use('/api/ingest', ingestRouter);
 app.use('/api/query', queryRouter);
 app.use('/api/feedback', feedbackRouter);
 app.use('/api/metrics', metricsRouter);
+app.use('/api/github', githubRouter);
 
 // Error handling middleware
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {

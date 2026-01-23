@@ -5,6 +5,7 @@ import { Search, Loader2, ThumbsUp, ThumbsDown, ExternalLink, AlertCircle } from
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { queryAPI, QueryResponse, Repository } from '@/lib/api';
+import GitHubConnect from './components/GitHubConnect';
 
 export default function Home() {
   const [repositories, setRepositories] = useState<Repository[]>([]);
@@ -14,6 +15,7 @@ export default function Home() {
   const [response, setResponse] = useState<QueryResponse | null>(null);
   const [feedbackSubmitted, setFeedbackSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showGitHubConnect, setShowGitHubConnect] = useState(false);
 
   useEffect(() => {
     loadRepositories();
@@ -26,9 +28,20 @@ export default function Home() {
       if (repos.length > 0 && !selectedRepo) {
         setSelectedRepo(repos[0].id);
       }
+      // Show GitHub connect if no repositories
+      if (repos.length === 0) {
+        setShowGitHubConnect(true);
+      }
     } catch (err) {
       console.error('Failed to load repositories', err);
+      // Show GitHub connect on error too
+      setShowGitHubConnect(true);
     }
+  };
+
+  const handleRepositoryIngested = () => {
+    loadRepositories();
+    setShowGitHubConnect(false);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -79,30 +92,44 @@ export default function Home() {
           </p>
         </header>
 
-        <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg p-6 mb-6">
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label htmlFor="repository" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                Repository
-              </label>
-              <select
-                id="repository"
-                value={selectedRepo || ''}
-                onChange={(e) => setSelectedRepo(parseInt(e.target.value))}
-                className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                disabled={loading}
+        {showGitHubConnect && (
+          <div className="mb-6">
+            <GitHubConnect onRepositoryIngested={handleRepositoryIngested} />
+          </div>
+        )}
+
+        {repositories.length > 0 && (
+          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg p-6 mb-6">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-xl font-semibold text-gray-900 dark:text-white">
+                Ask a Question
+              </h2>
+              <button
+                onClick={() => setShowGitHubConnect(true)}
+                className="text-sm text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300"
               >
-                {repositories.length === 0 ? (
-                  <option value="">No repositories available</option>
-                ) : (
-                  repositories.map((repo) => (
+                + Add Repository
+              </button>
+            </div>
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div>
+                <label htmlFor="repository" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                  Repository
+                </label>
+                <select
+                  id="repository"
+                  value={selectedRepo || ''}
+                  onChange={(e) => setSelectedRepo(parseInt(e.target.value))}
+                  className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+                  disabled={loading}
+                >
+                  {repositories.map((repo) => (
                     <option key={repo.id} value={repo.id}>
                       {repo.full_name}
                     </option>
-                  ))
-                )}
-              </select>
-            </div>
+                  ))}
+                </select>
+              </div>
 
             <div>
               <label htmlFor="question" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
@@ -133,6 +160,23 @@ export default function Home() {
             </div>
           </form>
         </div>
+        )}
+
+        {!showGitHubConnect && repositories.length === 0 && (
+          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg p-6 mb-6">
+            <div className="text-center py-8">
+              <p className="text-gray-600 dark:text-gray-400 mb-4">
+                No repositories available. Connect GitHub to get started.
+              </p>
+              <button
+                onClick={() => setShowGitHubConnect(true)}
+                className="px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors"
+              >
+                Connect GitHub
+              </button>
+            </div>
+          </div>
+        )}
 
         {error && (
           <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4 mb-6 flex items-start gap-3">

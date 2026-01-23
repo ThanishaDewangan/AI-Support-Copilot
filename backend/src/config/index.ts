@@ -24,13 +24,13 @@ export const config = {
     apiKey: process.env.HUGGINGFACE_API_KEY || '',
     embeddingModel: process.env.HUGGINGFACE_EMBEDDING_MODEL || 'sentence-transformers/all-MiniLM-L6-v2',
     embeddingDimensions: 384, // all-MiniLM-L6-v2 dimensions
-    embeddingAPI: 'https://api-inference.huggingface.co/pipeline/feature-extraction',
+    embeddingAPI: `https://api-inference.huggingface.co/models/${process.env.HUGGINGFACE_EMBEDDING_MODEL || 'sentence-transformers/all-MiniLM-L6-v2'}`,
   },
   
   github: {
     clientId: process.env.GITHUB_CLIENT_ID || '',
     clientSecret: process.env.GITHUB_CLIENT_SECRET || '',
-    callbackUrl: process.env.GITHUB_CALLBACK_URL || 'http://localhost:3000/api/auth/callback',
+    callbackUrl: process.env.GITHUB_CALLBACK_URL || 'http://localhost:3004',
   },
   
   jwt: {
@@ -45,7 +45,7 @@ export const config = {
   
   rag: {
     topK: parseInt(process.env.RAG_TOP_K || '5', 10), // Retrieve top 5 chunks
-    similarityThreshold: parseFloat(process.env.RAG_SIMILARITY_THRESHOLD || '0.7', 10),
+    similarityThreshold: parseFloat(process.env.RAG_SIMILARITY_THRESHOLD || '0.0'),
     maxContextLength: 4000, // Max characters for context window
   },
   

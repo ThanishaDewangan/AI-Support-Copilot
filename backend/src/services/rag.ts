@@ -35,6 +35,7 @@ interface RAGResponse {
   modelVersion: string;
   tokenCount: number;
   latencyMs: number;
+  potentialHallucination?: boolean;
 }
 
 /**
@@ -55,10 +56,9 @@ async function retrieveDocuments(
      FROM documents
      WHERE repository_id = $2
        AND embedding IS NOT NULL
-       AND 1 - (embedding <=> $1::vector) >= $3
      ORDER BY embedding <=> $1::vector
-     LIMIT $4`,
-    [embeddingStr, repositoryId, config.rag.similarityThreshold, topK]
+     LIMIT $3`,
+    [embeddingStr, repositoryId, topK]
   );
   
   return result.rows.map(row => ({
@@ -109,30 +109,50 @@ async function getPromptVariant(userId?: string): Promise<{
   promptTemplate: string;
   systemPrompt: string;
 }> {
-  if (!config.features.enableABTesting) {
+  const defaultVariant = {
+    name: 'v1',
+    promptTemplate: 'You are an AI support copilot for {{repo_name}}. Use the provided context to answer the user\'s question accurately and helpfully.\n\nContext:\n{{context}}\n\nQuestion: {{question}}\n\nAnswer based on the context above:',
+    systemPrompt: 'You are an AI support copilot for developer communities. Answer questions based only on the provided context. If the context doesn\'t contain relevant information, say so clearly.',
+  };
+
+  try {
+    if (!config.features.enableABTesting) {
+      const result = await query(
+        'SELECT name, prompt_template, system_prompt FROM ab_test_variants WHERE name = $1',
+        ['v1']
+      );
+      const variant = result.rows[0];
+      if (!variant || !variant.prompt_template) {
+        return defaultVariant;
+      }
+      return {
+        name: variant.name,
+        promptTemplate: variant.prompt_template,
+        systemPrompt: variant.system_prompt || defaultVariant.systemPrompt,
+      };
+    }
+    
+    const variantName = userId ? (parseInt(userId) % 2 === 0 ? 'v1' : 'v2') : 'v1';
+    
     const result = await query(
       'SELECT name, prompt_template, system_prompt FROM ab_test_variants WHERE name = $1',
-      ['v1']
+      [variantName]
     );
-    return result.rows[0] || {
-      name: 'v1',
-      promptTemplate: 'Context:\n{{context}}\n\nQuestion: {{question}}\n\nAnswer:',
-      systemPrompt: 'You are an AI support copilot for developer communities.',
+    
+    const variant = result.rows[0];
+    if (!variant || !variant.prompt_template) {
+      return defaultVariant;
+    }
+    
+    return {
+      name: variant.name,
+      promptTemplate: variant.prompt_template,
+      systemPrompt: variant.system_prompt || defaultVariant.systemPrompt,
     };
+  } catch (error) {
+    logger.error('Failed to get prompt variant', { error });
+    return defaultVariant;
   }
-  
-  const variant = userId ? (parseInt(userId) % 2 === 0 ? 'v1' : 'v2') : 'v1';
-  
-  const result = await query(
-    'SELECT name, prompt_template, system_prompt FROM ab_test_variants WHERE name = $1',
-    [variant]
-  );
-  
-  return result.rows[0] || {
-    name: 'v1',
-    promptTemplate: 'Context:\n{{context}}\n\nQuestion: {{question}}\n\nAnswer:',
-    systemPrompt: 'You are an AI support copilot for developer communities.',
-  };
 }
 
 /**
@@ -143,6 +163,10 @@ async function generateAnswerGroq(
   userPrompt: string
 ): Promise<{ answer: string; tokenCount: number }> {
   try {
+    if (!config.groq.apiKey) {
+      throw new Error('GROQ_API_KEY not configured');
+    }
+
     const response = await axios.post(
       `${config.groq.baseURL}/chat/completions`,
       {
@@ -167,8 +191,13 @@ async function generateAnswerGroq(
 
     return { answer, tokenCount };
   } catch (error: any) {
-    logger.error('Groq generation failed', { error: error.message });
-    throw error;
+    logger.error('Groq generation failed', { 
+      error: error.message,
+      status: error.response?.status,
+      statusText: error.response?.statusText,
+      data: error.response?.data
+    });
+    throw new Error(`Groq API error: ${error.message}`);
   }
 }
 
@@ -185,13 +214,18 @@ export async function generateAnswer(
   
   try {
     // Step 1: Generate query embedding
+    logger.info('Generating query embedding', { question, repositoryId });
     const queryEmbeddingResult = await generateEmbedding(question);
     const queryEmbedding = queryEmbeddingResult.embedding;
+    logger.info('Query embedding generated', { embeddingLength: queryEmbedding.length });
     
     // Step 2: Retrieve relevant documents
+    logger.info('Retrieving documents', { repositoryId, topK: config.rag.topK });
     const documents = await retrieveDocuments(queryEmbedding, repositoryId);
+    logger.info('Documents retrieved', { count: documents.length });
     
     if (documents.length === 0) {
+      logger.warn('No documents found for query', { question, repositoryId });
       return {
         answer: "I couldn't find relevant information in the repository documentation to answer your question. Please try rephrasing or check if the information exists in the repository.",
         sources: [],

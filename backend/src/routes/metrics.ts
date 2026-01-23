@@ -122,10 +122,10 @@ router.get(
  * GET /metrics/repositories
  * 
  * Get list of repositories with summary metrics
+ * Made public so frontend can load repositories without auth
  */
 router.get(
   '/repositories',
-  requireAuth,
   async (req, res) => {
     try {
       const result = await query(

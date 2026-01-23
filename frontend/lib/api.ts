@@ -46,6 +46,41 @@ export interface Repository {
   last_query_at: string;
 }
 
+export interface GitHubRepository {
+  id: number;
+  full_name: string;
+  name: string;
+  owner: string;
+  description: string | null;
+  private: boolean;
+  html_url: string;
+  stargazers_count: number;
+  updated_at: string;
+  language: string | null;
+}
+
+export interface GitHubAuthResponse {
+  authUrl: string;
+  state: string;
+}
+
+export interface GitHubCallbackResponse {
+  success: boolean;
+  token: string;
+  user: {
+    id: number;
+    login: string;
+    name: string;
+    avatar_url: string;
+  };
+}
+
+export interface IngestRequest {
+  owner: string;
+  name: string;
+  incremental?: boolean;
+}
+
 export const queryAPI = {
   query: async (data: QueryRequest): Promise<QueryResponse> => {
     const response = await api.post<QueryResponse>('/query', data);
@@ -59,6 +94,47 @@ export const queryAPI = {
   
   getRepositories: async (): Promise<Repository[]> => {
     const response = await api.get('/metrics/repositories');
+    return response.data;
+  },
+  
+  getGitHubAuthUrl: async (redirectUri?: string): Promise<GitHubAuthResponse> => {
+    const params = redirectUri ? { redirect_uri: redirectUri } : {};
+    const response = await api.get('/github/auth/url', { params });
+    return response.data;
+  },
+  
+  githubCallback: async (code: string, state?: string): Promise<GitHubCallbackResponse> => {
+    const response = await api.post('/github/auth/callback', { code, state });
+    return response.data;
+  },
+  
+  getGitHubRepositories: async (token: string, searchQuery?: string): Promise<{ repositories: GitHubRepository[]; total: number }> => {
+    const response = await api.get('/github/repositories', {
+      params: { q: searchQuery },
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    return response.data;
+  },
+  
+  searchGitHubRepositories: async (query: string): Promise<{ repositories: GitHubRepository[]; total: number }> => {
+    const response = await api.get('/github/repositories/search', {
+      params: { q: query },
+    });
+    return response.data;
+  },
+  
+  ingestRepository: async (data: IngestRequest, token?: string): Promise<{ success: boolean; repositoryId: number; documentsProcessed: number }> => {
+    const headers: any = {
+      'Content-Type': 'application/json',
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    // Also include token in body as fallback
+    const body = token ? { ...data, githubToken: token } : data;
+    const response = await api.post('/ingest', body, { headers });
     return response.data;
   },
 };

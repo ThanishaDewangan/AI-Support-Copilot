@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS query_logs (
     repository_id INTEGER REFERENCES repositories(id) ON DELETE SET NULL,
     user_id VARCHAR(255), -- GitHub user ID
     query_text TEXT NOT NULL,
-    query_embedding vector(384), -- Adjust based on embedding provider
+    query_embedding vector(384) NULL, -- Adjust based on embedding provider
     response_text TEXT,
     sources_used INTEGER[], -- Array of document IDs
     model_version VARCHAR(50) DEFAULT 'v1',

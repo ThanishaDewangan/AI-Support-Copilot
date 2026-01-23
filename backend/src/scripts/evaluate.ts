@@ -57,7 +57,7 @@ async function evaluateRepository(repositoryId: number) {
         tokenCount: response.tokenCount,
         sourcesCount: response.sources.length,
         avgSimilarity,
-        potentialHallucination: response.potentialHallucination,
+        potentialHallucination: response.potentialHallucination || false,
       };
       
       results.push(result);
@@ -67,7 +67,7 @@ async function evaluateRepository(repositoryId: number) {
       console.log(`  ✓ Tokens: ${response.tokenCount}`);
       console.log(`  ✓ Sources: ${response.sources.length}`);
       console.log(`  ✓ Avg similarity: ${(avgSimilarity * 100).toFixed(1)}%`);
-      console.log(`  ✓ Potential hallucination: ${response.potentialHallucination ? 'Yes' : 'No'}\n`);
+      console.log(`  ✓ Potential hallucination: ${(response.potentialHallucination || false) ? 'Yes' : 'No'}\n`);
     } catch (error: any) {
       console.error(`  ✗ Error: ${error.message}\n`);
     }

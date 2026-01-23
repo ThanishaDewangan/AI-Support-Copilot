@@ -72,9 +72,9 @@ This system reduces maintainer response load by automatically answering repeated
 - PostgreSQL 15+ with pgvector extension
 - Docker and Docker Compose (optional)
 - **FREE API keys** (no credit card needed!):
-  - Groq API key (for LLM): https://console.groq.com/
-  - Hugging Face token (for embeddings): https://huggingface.co/settings/tokens
-- GitHub OAuth credentials (optional, for auth)
+- Groq API key (for LLM): https://console.groq.com/
+- Hugging Face token (for embeddings): https://huggingface.co/settings/tokens
+- GitHub Personal Access Token (for ingesting repos) OR GitHub OAuth credentials (for user auth)
 
 ### Local Development
 
@@ -110,8 +110,16 @@ docker-compose up -d postgres
 
 4. **Run database migrations:**
 
+**Option A: Using Docker (Recommended when using Docker PostgreSQL):**
+```bash
+# Run migrations directly in Docker container
+Get-Content backend/src/db/init.sql | docker exec -i ai-copilot-db psql -U postgres -d ai_copilot
+```
+
+**Option B: Using Node.js migration script:**
 ```bash
 cd backend
+# Make sure DATABASE_URL in .env points to Docker: postgresql://postgres:postgres@localhost:5432/ai_copilot
 npm run db:migrate
 ```
 
@@ -129,16 +137,28 @@ cd frontend
 npm run dev
 ```
 
-7. **Ingest a repository:**
+7. **Set up GitHub authentication (choose one):**
+
+   **Option A: Personal Access Token (Simpler - Recommended for testing):**
+   - Get token from: https://github.com/settings/tokens
+   - Add to `backend/.env`: `GITHUB_TOKEN=your_token_here`
+   - See [GITHUB_TOKEN_SETUP.md](./GITHUB_TOKEN_SETUP.md) for details
+
+   **Option B: OAuth App (For production/user auth):**
+   - Create OAuth app at: https://github.com/settings/developers
+   - Add `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` to `backend/.env`
+   - See [GITHUB_SETUP.md](./GITHUB_SETUP.md) for details
+
+8. **Ingest a repository:**
 
 ```bash
-curl -X POST http://localhost:3001/api/ingest \
+# Using Personal Access Token (simplest)
+curl -X POST http://localhost:3002/api/ingest \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <your-token>" \
   -d '{
     "owner": "vercel",
     "name": "next.js",
-    "incremental": true
+    "githubToken": "your_github_token_here"
   }'
 ```
 

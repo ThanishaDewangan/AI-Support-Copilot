@@ -1,14 +1,14 @@
-import axios from 'axios';
+import { pipeline, Pipeline } from '@xenova/transformers';
 import { config } from '../config/index.js';
 import logger from '../utils/logger.js';
 
 /**
- * Embedding service using Hugging Face (FREE)
+ * Embedding service using Local Transformers (FREE, NO API NEEDED!)
  * 
- * Provider: Hugging Face
+ * Provider: @xenova/transformers (runs locally)
  * - Model: sentence-transformers/all-MiniLM-L6-v2
  * - 384 dimensions, good quality
- * - Free tier: 1000 requests/month
+ * - No API calls, no rate limits, completely free!
  */
 
 interface EmbeddingResult {
@@ -16,45 +16,86 @@ interface EmbeddingResult {
   tokenCount: number;
 }
 
+let embeddingPipeline: Pipeline | null = null;
+
 /**
- * Generate embedding using Hugging Face (FREE)
+ * Initialize the embedding pipeline (lazy loading)
  */
-async function generateEmbeddingHuggingFace(text: string): Promise<EmbeddingResult> {
+async function getEmbeddingPipeline(): Promise<Pipeline> {
+  if (!embeddingPipeline) {
+    logger.info('Loading embedding model (first time may take a minute)...');
+    // Use Xenova model - pre-converted for @xenova/transformers
+    const modelName = 'Xenova/all-MiniLM-L6-v2';
+    logger.info(`Using model: ${modelName}`);
+    try {
+      // Add timeout for model loading
+      const loadPromise = pipeline(
+        'feature-extraction',
+        modelName,
+        {
+          quantized: false, // Use full precision for reliability
+          progress_callback: (progress: any) => {
+            if (progress.status === 'downloading') {
+              logger.info(`Downloading model: ${progress.name} - ${Math.round(progress.progress || 0)}%`);
+            }
+          }
+        }
+      );
+      
+      // 5 minute timeout for model loading
+      const timeoutPromise = new Promise((_, reject) => {
+        setTimeout(() => reject(new Error('Model loading timeout after 5 minutes')), 300000);
+      });
+      
+      embeddingPipeline = await Promise.race([loadPromise, timeoutPromise]) as Pipeline;
+      logger.info('Embedding model loaded successfully');
+    } catch (error: any) {
+      logger.error('Failed to load embedding model', { error: error.message });
+      throw error;
+    }
+  }
+  return embeddingPipeline;
+}
+
+/**
+ * Generate embedding using Local Transformers (FREE, NO API!)
+ */
+async function generateEmbeddingLocal(text: string): Promise<EmbeddingResult> {
   try {
-    const response = await axios.post(
-      config.huggingface.embeddingAPI,
-      {
-        inputs: text,
-        model: config.huggingface.embeddingModel,
-      },
-      {
-        headers: {
-          'Authorization': `Bearer ${config.huggingface.apiKey}`,
-          'Content-Type': 'application/json',
-        },
-      }
-    );
+    // Truncate text if too long (model limit is ~512 tokens)
+    const maxLength = 2000; // Conservative limit
+    const truncatedText = text.length > maxLength ? text.substring(0, maxLength) : text;
+    
+    const pipe = await getEmbeddingPipeline();
+    
+    // Add timeout for embedding generation
+    const embeddingPromise = pipe(truncatedText, { pooling: 'mean', normalize: true });
+    const timeoutPromise = new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('Embedding generation timeout after 30 seconds')), 30000);
+    });
+    
+    const result = await Promise.race([embeddingPromise, timeoutPromise]);
+    
+    // Convert tensor to array
+    const embedding = Array.from(result.data) as number[];
 
-    const embedding = Array.isArray(response.data) && Array.isArray(response.data[0])
-      ? response.data[0]
-      : response.data;
-
-    if (!Array.isArray(embedding)) {
+    if (!Array.isArray(embedding) || embedding.length === 0) {
       throw new Error('Invalid embedding response format');
     }
 
-    logger.debug('Generated embedding (Hugging Face)', {
+    logger.debug('Generated embedding (Local Transformers)', {
       textLength: text.length,
+      truncatedLength: truncatedText.length,
       embeddingLength: embedding.length,
-      model: config.huggingface.embeddingModel,
+      model: 'Xenova/all-MiniLM-L6-v2',
     });
 
     return {
       embedding,
-      tokenCount: Math.ceil(text.length / 4), // Rough estimate
+      tokenCount: Math.ceil(truncatedText.length / 4), // Rough estimate
     };
   } catch (error: any) {
-    logger.error('Hugging Face embedding failed', { error: error.message });
+    logger.error('Local embedding failed', { error: error.message, textLength: text.length });
     throw error;
   }
 }
@@ -63,7 +104,7 @@ async function generateEmbeddingHuggingFace(text: string): Promise<EmbeddingResu
  * Generate embedding for a single text
  */
 export async function generateEmbedding(text: string): Promise<EmbeddingResult> {
-  return generateEmbeddingHuggingFace(text);
+  return generateEmbeddingLocal(text);
 }
 
 /**
@@ -75,62 +116,82 @@ export async function generateEmbeddingsBatch(
 ): Promise<EmbeddingResult[]> {
   const results: EmbeddingResult[] = [];
 
-  // Hugging Face: Process individually or small batches
-    for (let i = 0; i < texts.length; i += batchSize) {
-      const batch = texts.slice(i, i + batchSize);
+  // Local Transformers: Process in batches
+  let pipe: Pipeline;
+  try {
+    pipe = await getEmbeddingPipeline();
+    logger.info(`Starting batch processing for ${texts.length} texts`, {
+      batchSize,
+      totalBatches: Math.ceil(texts.length / batchSize),
+    });
+  } catch (error: any) {
+    logger.error('Failed to initialize embedding pipeline', { error: error.message });
+    throw error;
+  }
+  
+  for (let i = 0; i < texts.length; i += batchSize) {
+    const batch = texts.slice(i, i + batchSize);
 
-      try {
-        // Hugging Face can handle multiple inputs
-        const response = await axios.post(
-          config.huggingface.embeddingAPI,
-          {
-            inputs: batch,
-            model: config.huggingface.embeddingModel,
-          },
-          {
-            headers: {
-              'Authorization': `Bearer ${config.huggingface.apiKey}`,
-              'Content-Type': 'application/json',
-            },
-          }
-        );
-
-        const embeddings = Array.isArray(response.data) ? response.data : [response.data];
+    try {
+      // Process batch - process each text individually for better error handling
+      for (let j = 0; j < batch.length; j++) {
+        const text = batch[j];
+        const textIndex = i + j;
         
-        for (let j = 0; j < batch.length; j++) {
-          const embedding = Array.isArray(embeddings[j]) ? embeddings[j] : [];
-          results.push({
-            embedding,
-            tokenCount: Math.ceil(batch[j].length / 4),
+        try {
+          // Truncate text if too long
+          const maxLength = 2000;
+          const truncatedText = text.length > maxLength ? text.substring(0, maxLength) : text;
+          
+          // Add timeout for each embedding
+          const embeddingPromise = pipe(truncatedText, { pooling: 'mean', normalize: true });
+          const timeoutPromise = new Promise((_, reject) => {
+            setTimeout(() => reject(new Error(`Embedding timeout for text ${textIndex}`)), 30000);
           });
-        }
-
-        logger.debug(`Generated embeddings batch ${i / batchSize + 1} (Hugging Face)`, {
-          batchSize: batch.length,
-        });
-
-        // Rate limit: delay between batches for free tier
-        if (i + batchSize < texts.length) {
-          await new Promise(resolve => setTimeout(resolve, 500));
-        }
-      } catch (error: any) {
-        logger.error('Batch embedding failed (Hugging Face)', {
-          error: error.message,
-          batchStart: i,
-        });
-
-        // Fallback to individual requests
-        for (const text of batch) {
-          try {
-            const result = await generateEmbeddingHuggingFace(text);
-            results.push(result);
-          } catch (err: any) {
-            logger.error('Individual embedding failed', { error: err.message });
+          
+          const result = await Promise.race([embeddingPromise, timeoutPromise]);
+          const embedding = Array.from(result.data) as number[];
+          
+          if (!Array.isArray(embedding) || embedding.length === 0) {
+            logger.warn(`Empty embedding for text at index ${textIndex}`, { textLength: text.length });
             results.push({ embedding: [], tokenCount: 0 });
+          } else {
+            results.push({
+              embedding,
+              tokenCount: Math.ceil(truncatedText.length / 4),
+            });
           }
+        } catch (err: any) {
+          logger.error(`Individual embedding failed for text ${textIndex}`, { error: err.message, textLength: text.length });
+          results.push({ embedding: [], tokenCount: 0 });
         }
       }
+
+      if ((i / batchSize + 1) % 5 === 0) {
+        logger.info(`Generated embeddings batch ${i / batchSize + 1}/${Math.ceil(texts.length / batchSize)}`, {
+          batchSize: batch.length,
+          totalProcessed: results.length,
+          successfulEmbeddings: results.filter(r => r.embedding.length > 0).length,
+        });
+      }
+    } catch (error: any) {
+      logger.error('Batch embedding failed (Local Transformers)', {
+        error: error.message,
+        batchStart: i,
+        batchSize: batch.length,
+      });
+
+      // Fallback: add empty embeddings for this batch
+      for (let j = 0; j < batch.length; j++) {
+        results.push({ embedding: [], tokenCount: 0 });
+      }
     }
+  }
+  
+  logger.info(`Completed batch processing: ${results.length} embeddings generated`, {
+    totalTexts: texts.length,
+    successfulEmbeddings: results.filter(r => r.embedding.length > 0).length,
+  });
 
   return results;
 }
